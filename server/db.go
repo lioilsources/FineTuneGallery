@@ -282,10 +282,19 @@ WHERE i.blob_present = 1
                   WHERE bi.sha256 = i.sha256);
 `
 
+// busyTimeoutMS is how long a writer waits for another writer's transaction.
+const busyTimeoutMS = 120_000
+
 // openDB opens (creating if needed) the SQLite database and applies pending
 // migrations. Single-user service: one *sql.DB with WAL is all we need.
 func openDB(path string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", path)
+	// _txlock=immediate: every transaction here writes, so take the write lock
+	// at BEGIN. A deferred transaction that read first cannot wait for the lock
+	// and fails with SQLITE_BUSY at once, whatever the busy timeout says.
+	// busy_timeout covers the longest writer: a lab run's manifest upserts
+	// thousands of nodes in one transaction and takes up to a minute on the NAS.
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(%d)&_pragma=foreign_keys(ON)&_txlock=immediate",
+		path, busyTimeoutMS)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
