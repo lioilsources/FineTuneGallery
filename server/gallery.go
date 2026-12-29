@@ -238,6 +238,22 @@ func galleryFilter(q map[string][]string) (where string, args []any, bad string)
 	return strings.Join(conds, " AND "), args, ""
 }
 
+// imagesListSQL is the list query for a WHERE clause from galleryFilter (plus
+// the cursor condition). It reads gallery_recent, not gallery, so the
+// created_at index drives the walk and LIMIT stops it early (migV8).
+func imagesListSQL(where string) string {
+	return `
+		SELECT g.id, g.sha256, g.idx, g.node_id, g.session_id, g.prompt,
+		       g.model_id, g.lora_name, g.lora_strength, g.style_id, g.medium_id,
+		       g.prompt_sent, g.translator,
+		       g.pose_id, g.is_repose, g.seed, g.score,
+		       g.critique != '', g.created_at, g.parent_id IS NOT NULL, g.origin
+		FROM gallery_recent g
+		WHERE ` + where + `
+		ORDER BY COALESCE(g.created_at,'') DESC, g.id DESC
+		LIMIT ?`
+}
+
 // GET /api/images
 func (s *server) handleImagesList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -263,20 +279,13 @@ func (s *server) handleImagesList(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "invalid cursor")
 			return
 		}
-		cursorCond = " AND (COALESCE(g.created_at,''), g.id) < (?, ?)"
-		args = append(args, parts[0], parts[1])
+		// The first term is implied by the row value; spelled out, it lets
+		// the created_at index seek to the cursor instead of walking to it.
+		cursorCond = " AND COALESCE(g.created_at,'') <= ? AND (COALESCE(g.created_at,''), g.id) < (?, ?)"
+		args = append(args, parts[0], parts[0], parts[1])
 	}
 
-	rows, err := s.db.Query(`
-		SELECT g.id, g.sha256, g.idx, g.node_id, g.session_id, g.prompt,
-		       g.model_id, g.lora_name, g.lora_strength, g.style_id, g.medium_id,
-		       g.prompt_sent, g.translator,
-		       g.pose_id, g.is_repose, g.seed, g.score,
-		       g.critique != '', g.created_at, g.parent_id IS NOT NULL, g.origin
-		FROM gallery g
-		WHERE `+where+cursorCond+`
-		ORDER BY COALESCE(g.created_at,'') DESC, g.id DESC
-		LIMIT ?`, append(args, limit+1)...)
+	rows, err := s.db.Query(imagesListSQL(where+cursorCond), append(args, limit+1)...)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
