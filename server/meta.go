@@ -3,6 +3,8 @@ package main
 import (
 	"database/sql"
 	"net/http"
+	"sync"
+	"time"
 )
 
 // ModelMeta is one row of the model picker. Ckpt/Unet are the join key with
@@ -80,17 +82,74 @@ func modelByID(id string) *ModelMeta {
 
 func (s *server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	snap := s.catalogSnapshot()
-	styles := s.ingestedStyles()
+	db := s.metaDB()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"models":      snap.Models,
 		"comfyui":     snap.Comfy,
 		"criteria":    kCriteria,
-		"styles":      styles,
-		"styleFacets": styleFacets.facetsFor(styles),
+		"styles":      db.styles,
+		"styleFacets": styleFacets.facetsFor(db.styles),
 		"translator":  s.translatorMeta(),
 		"judge":       s.judgeMeta(),
-		"taxonomy":    s.taxoMeta(),
+		"taxonomy":    db.taxo,
 	})
+}
+
+// metaTTL is how old the database half of /api/meta may get before a request
+// starts a refresh. The taxonomy facet counts aggregate the whole gallery,
+// which takes over a minute on the NAS disk; they are counts for a picker,
+// not a ledger, so a few seconds behind is fine.
+const metaTTL = 30 * time.Second
+
+// metaDBPart is the part of /api/meta read from the database.
+type metaDBPart struct {
+	styles []string
+	taxo   map[string]any
+}
+
+type metaCache struct {
+	mu      sync.Mutex // guards val, at, busy
+	val     *metaDBPart
+	at      time.Time
+	busy    bool
+	compute sync.Mutex // one computation at a time
+}
+
+// metaDB serves the cached database half of /api/meta. Only the very first
+// call waits for the queries; after that a stale value is served while one
+// background refresh replaces it (stale-while-revalidate).
+func (s *server) metaDB() *metaDBPart {
+	c := &s.meta
+	c.mu.Lock()
+	if v := c.val; v != nil {
+		if time.Since(c.at) > metaTTL && !c.busy {
+			c.busy = true
+			go s.refreshMetaDB()
+		}
+		c.mu.Unlock()
+		return v
+	}
+	c.mu.Unlock()
+	return s.refreshMetaDB()
+}
+
+func (s *server) refreshMetaDB() *metaDBPart {
+	c := &s.meta
+	c.compute.Lock()
+	defer c.compute.Unlock()
+	c.mu.Lock()
+	if c.val != nil && !c.busy && time.Since(c.at) <= metaTTL {
+		// Filled by a concurrent first call while this one waited.
+		v := c.val
+		c.mu.Unlock()
+		return v
+	}
+	c.mu.Unlock()
+	v := &metaDBPart{styles: s.ingestedStyles(), taxo: s.taxoMeta()}
+	c.mu.Lock()
+	c.val, c.at, c.busy = v, time.Now(), false
+	c.mu.Unlock()
+	return v
 }
 
 // ingestedStyles lists the art-style ids that have actually arrived, rather

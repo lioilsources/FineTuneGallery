@@ -282,6 +282,61 @@ WHERE i.blob_present = 1
                   WHERE bi.sha256 = i.sha256);
 `
 
+// migV8 makes the default gallery list cheap on a slow disk.
+//
+// The list orders by created_at (NULL as empty) DESC, id DESC. Through the
+// gallery view (images first) that meant joining and sorting every row before
+// LIMIT could cut — minutes on the NAS. gallery_recent is the same rows with
+// nodes as the outer loop (CROSS JOIN pins the order), so the expression
+// indexes below hand nodes over newest first and the walk stops after LIMIT;
+// only images of one created_at are sorted by id. It must not replace the
+// gallery view: lookups by image id (JOIN gallery g ON g.id = …) need images
+// first. Any column added to gallery has to be added here as well.
+//
+// The minor block is now an uncorrelated NOT IN, driven from the (small)
+// taxonomy_blocks table: computed once per query instead of an images_sha
+// probe per row. sha256 is NOT NULL, so NOT IN and NOT EXISTS agree.
+//
+// nodes_model_created also serves SELECT DISTINCT model_id (the picker) as a
+// covering index instead of a scan of the whole nodes table.
+const migV8 = `
+CREATE INDEX IF NOT EXISTS nodes_created ON nodes(COALESCE(created_at, ''));
+CREATE INDEX IF NOT EXISTS nodes_model_created ON nodes(model_id, COALESCE(created_at, ''));
+CREATE INDEX IF NOT EXISTS nodes_session_created ON nodes(session_id, COALESCE(created_at, ''));
+
+DROP VIEW IF EXISTS gallery;
+CREATE VIEW gallery AS
+SELECT i.id, i.sha256, i.idx, i.node_id, n.session_id, n.prompt,
+       n.prompt_sent, n.translator, n.prompt_body,
+       n.positive_prefix, n.model_id, n.lora_name, n.lora_strength,
+       n.style_id, n.medium_id, n.pose_id, n.is_repose, n.seed,
+       n.created_at, n.parent_id, n.source_image_id, n.origin,
+       COALESCE(r.score, 0)     AS score,
+       COALESCE(r.critique, '') AS critique
+FROM images i
+JOIN nodes n ON n.id = i.node_id
+LEFT JOIN ratings r ON r.image_id = i.id
+WHERE i.blob_present = 1
+  AND i.sha256 NOT IN (SELECT bi.sha256 FROM taxonomy_blocks tb
+                       CROSS JOIN images bi ON bi.id = tb.image_id);
+
+DROP VIEW IF EXISTS gallery_recent;
+CREATE VIEW gallery_recent AS
+SELECT i.id, i.sha256, i.idx, i.node_id, n.session_id, n.prompt,
+       n.prompt_sent, n.translator, n.prompt_body,
+       n.positive_prefix, n.model_id, n.lora_name, n.lora_strength,
+       n.style_id, n.medium_id, n.pose_id, n.is_repose, n.seed,
+       n.created_at, n.parent_id, n.source_image_id, n.origin,
+       COALESCE(r.score, 0)     AS score,
+       COALESCE(r.critique, '') AS critique
+FROM nodes n
+CROSS JOIN images i ON i.node_id = n.id
+LEFT JOIN ratings r ON r.image_id = i.id
+WHERE i.blob_present = 1
+  AND i.sha256 NOT IN (SELECT bi.sha256 FROM taxonomy_blocks tb
+                       CROSS JOIN images bi ON bi.id = tb.image_id);
+`
+
 // busyTimeoutMS is how long a writer waits for another writer's transaction.
 const busyTimeoutMS = 120_000
 
@@ -321,6 +376,7 @@ var migrations = []mig{
 	{5, migV5},
 	{6, migV6},
 	{7, migV7},
+	{8, migV8},
 }
 
 // schemaVersion is the version openDB brings a database up to.

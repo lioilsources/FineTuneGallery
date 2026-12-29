@@ -20,6 +20,7 @@ type server struct {
 	translator *Translator
 	judge      *Judge
 	catalog    *Catalog
+	meta       metaCache
 }
 
 func env(key, fallback string) string {
@@ -103,6 +104,8 @@ func main() {
 		log.Printf("catalog: initial refresh: %v", err)
 	}
 	go s.catalog.Run()
+	// Warm the /api/meta cache so the first visitor does not pay for it.
+	go s.metaDB()
 	go func() {
 		if n := sweepMinors(db); n > 0 {
 			log.Printf("taxonomy: startup sweep changed %d block states", n)
