@@ -29,12 +29,12 @@ services:
       - FINETUNE_TAXONOMY=${FINETUNE_TAXONOMY:-}
       - WORKER_TOKEN=${WORKER_TOKEN:-}
       - WORKER_ACCESS_CLIENT_IDS=${WORKER_ACCESS_CLIENT_IDS:-}
-      - TAGGER_URL=http://192.168.88.66:8097
+      - TAGGER_URL=${TAGGER_URL:?set TAGGER_URL in .env, see .env.example}
       # Same box: the model picker is merged from what ComfyUI can actually
       # load, so a checkpoint downloaded there shows up here without a deploy.
       # Over LAN on purpose — comfyui.ol1n.com sits behind CF Access and would
       # answer this with a 403 login page.
-      - COMFYUI_URL=http://192.168.88.66:8188
+      - COMFYUI_URL=${COMFYUI_URL:?set COMFYUI_URL in .env, see .env.example}
       # AiStack LLM gateway (LiteLLM) on the LAN — the prompt translator and
       # the VL judge both call through it. Set in .env, not here: empty keeps
       # both off and the app sends prose exactly as before (fail open), so
